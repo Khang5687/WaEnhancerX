@@ -12,11 +12,21 @@ ROOT = Path(__file__).resolve().parents[1]
 STUBS = {
     'androidx/annotation/NonNull.java': 'package androidx.annotation; public @interface NonNull {}',
     'androidx/annotation/VisibleForTesting.java': 'package androidx.annotation; public @interface VisibleForTesting {}',
+    'android/net/Uri.java': 'package android.net; public class Uri {private String value; public static Uri parse(String value){Uri uri=new Uri();uri.value=value;return uri;} public String toString(){return value;}}',
     'android/os/RemoteException.java': 'package android.os; public class RemoteException extends Exception {}',
     'android/os/IBinder.java': '''package android.os; public interface IBinder {interface DeathRecipient {void binderDied();}
       void linkToDeath(DeathRecipient r,int flags) throws RemoteException; boolean unlinkToDeath(DeathRecipient r,int flags); boolean isBinderAlive();}''',
     'android/os/Binder.java': 'package android.os; public class Binder implements IBinder {public DeathRecipient recipient; public int links,linkFailures; public boolean alive=true; public boolean isBinderAlive(){return alive;} public void linkToDeath(DeathRecipient r,int flags){links++;if(linkFailures-->0)throw new IllegalStateException("injected link failure");recipient=r;} public boolean unlinkToDeath(DeathRecipient r,int flags){if(r!=recipient)throw new AssertionError("Unlinked a recipient that is not linked");recipient=null;return true;}}',
-    'android/net/Uri.java': 'package android.net; public class Uri {public static Uri parse(String value){return new Uri();}}',
+    'android/content/ContentProviderClient.java': '''package android.content;
+    public final class ContentProviderClient implements AutoCloseable {
+      private final Context.ContentResolver owner;private boolean closed;
+      ContentProviderClient(Context.ContentResolver owner){this.owner=owner;}
+      public android.os.Bundle call(String method,String arg,android.os.Bundle extras) throws android.os.RemoteException {
+        if(closed)throw new AssertionError("Use after provider close");
+        return owner.call(null,method,arg,extras);
+      }
+      public void close(){if(closed)throw new AssertionError("Duplicate provider close");closed=true;owner.clientsClosed++;}
+    }''',
     'android/os/Build.java': '''package android.os; public final class Build {
       public static class VERSION {public static int SDK_INT=34;}
       public static class VERSION_CODES {public static final int Q=29,S=31;}
@@ -46,9 +56,13 @@ STUBS = {
     public class Context {public final ContentResolver resolver=new ContentResolver();
       public ContentResolver getContentResolver(){return resolver;} public Context getApplicationContext(){return this;}
       public String getPackageName(){return "com.whatsapp";}
-      public static class ContentResolver {public final List<ParcelFileDescriptor> files=new ArrayList<>(); public final List<Bundle> creations=new ArrayList<>(),finishes=new ArrayList<>(),watches=new ArrayList<>(),deletions=new ArrayList<>(); public final Set<String> settledRows=new HashSet<>(),refusedRows=new HashSet<>(),unanswered=new HashSet<>(); public java.util.function.Consumer<Bundle> onWatch=b->{}; public int deletes,creates,recovers,finishNulls,watchFailures; public boolean fail,legacyProvider,closeFailure; public Binder provider=new Binder(); public String finishOutcome="COMPLETED"; public void restart(){IBinder.DeathRecipient linked=provider.recipient;provider.alive=false;provider=new Binder();if(linked!=null)linked.binderDied();}
-        public ContentProviderClient acquireUnstableContentProviderClient(Uri uri){return new ContentProviderClient(this);}
+      public static class ContentResolver {public final List<ParcelFileDescriptor> files=new ArrayList<>(); public final List<Bundle> creations=new ArrayList<>(),finishes=new ArrayList<>(),watches=new ArrayList<>(),deletions=new ArrayList<>(); public final Set<String> settledRows=new HashSet<>(),refusedRows=new HashSet<>(),unanswered=new HashSet<>(); public java.util.function.Consumer<Bundle> onWatch=b->{}; public int deletes,creates,clientsOpened,clientsClosed,recovers,finishNulls,watchFailures; public boolean fail,legacyProvider,closeFailure; public Binder provider=new Binder(); public String finishOutcome="COMPLETED"; public void restart(){IBinder.DeathRecipient linked=provider.recipient;provider.alive=false;provider=new Binder();if(linked!=null)linked.binderDied();}
+        public ContentProviderClient acquireUnstableContentProviderClient(Uri uri){
+          if(!"content://com.waenhancer.hookprovider".equals(uri.toString()))throw new AssertionError("Wrong provider authority");
+          clientsOpened++;return new ContentProviderClient(this);
+        }
         public Bundle call(Uri uri,String method,String argument,Bundle request){
+          if(uri!=null)throw new AssertionError("Stable resolver call must not run in recorder fixture");
           if(method.equals("recover_call_recordings")){recovers++;Bundle r=new Bundle();r.putBoolean("success",true);return r;}
           if(method.equals("finish_call_recording")){finishes.add(request);if(finishNulls-->0)return null;Bundle r=new Bundle();r.putBoolean("success",finishOutcome.equals("COMPLETED"));
             if(!legacyProvider){r.putString("outcome",finishOutcome);r.putBoolean("row_changed",List.of("COMPLETED","FAILED_KEPT","DISCARDED","MISSING").contains(finishOutcome));}return r;}
@@ -64,9 +78,6 @@ STUBS = {
         }
       }
     }''',
-    'android/content/ContentProviderClient.java': '''package android.content; import android.os.*; public class ContentProviderClient implements AutoCloseable {
-      private final Context.ContentResolver resolver; public ContentProviderClient(Context.ContentResolver r){resolver=r;} public void close(){}
-      public Bundle call(String method,String argument,Bundle request) throws RemoteException {return resolver.call(null,method,argument,request);}}''',
     'android/media/MediaRecorder.java': '''package android.media; import android.content.Context; import java.io.*; import java.util.*; import java.util.concurrent.*;
     public class MediaRecorder {
       public static final List<MediaRecorder> instances=new CopyOnWriteArrayList<>();
@@ -203,13 +214,13 @@ def main():
         target=directory/'stubs'/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_text(content)
         sources.append(str(target))
     media=args.root/'app/src/main/java/com/waenhancer/xposed/features/media'
-    production=[media/'CallRecordingHook.java']
+    production=[media/'CallRecordingHook.java',
+                args.root/'app/src/main/java/com/waenhancer/xposed/utils/HookErrors.java',
+                args.root/'app/src/main/java/com/waenhancer/xposed/bridge/client/HookProviderIpc.java']
     contract=media/'CallRecordingEventContract.java'
     if contract.exists():production.append(contract)
     recording_files=args.root/'app/src/main/java/com/waenhancer/calls/RecordingOutputFiles.java'
     if recording_files.exists():production.append(recording_files)
-    production += [args.root/'app/src/main/java/com/waenhancer/xposed/bridge/client/HookProviderIpc.java',
-                   args.root/'app/src/main/java/com/waenhancer/xposed/utils/HookErrors.java']
     sources += [str(s) for s in production]
     sources.append(str(args.root/'qa/fixtures/CallRecordingLifecycleChecks.java'))
     classpath=str(directory/'classes')
