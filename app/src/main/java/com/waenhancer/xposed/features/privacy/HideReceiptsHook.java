@@ -237,7 +237,8 @@ public class HideReceiptsHook extends BaseFeature {
                             if (isStatusTarget(jid, participant)) {
                                 String target = (participant != null && !participant.contains("@broadcast")) ? participant : jid;
                                 if (shouldHideStatusView(target)) {
-                                    if (BlueOnReplyHook.isManualStatusSeenEnabled(prefs)) {
+                                    if (BlueOnReplyHook.isManualStatusSeenEnabled(prefs)
+                                            || getPrivacy().flag("blueonreply")) {
                                         BlueOnReplyHook.captureSuppressedStatusReadJob((Constructor<?>) param.method, param.args);
                                     }
                                     XposedHelpers.setAdditionalInstanceField(job, "waex_hide_status_view", true);
@@ -1040,6 +1041,7 @@ public class HideReceiptsHook extends BaseFeature {
             return true;
         }
         int type = WaMessage.mediaType(message);
+        if (type == -1) return true;
         return (hideVoice && WaMessage.isVoiceNoteType(type))
                 || (hideOnce && WaMessage.isViewOnceType(type));
     }
